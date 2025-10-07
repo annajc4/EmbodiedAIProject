@@ -104,54 +104,66 @@ def load_camera_poses_dynamic(capture_label_dir: str) -> Dict[str, np.ndarray]:
             captures = data.get('captures', [])
             
             for capture in captures:
-                # Get sensor data - look for camera sensor
-                sensor_data = None
-                for sensor in capture.get('sensor', []):
-                    if sensor.get('sensor_id', {}).get('@type') == 'type.unity.com/unity.solo.Camera':
-                        sensor_data = sensor
-                        break
+                sensor = capture.get('sensor', {})
                 
-                if sensor_data is None:
+                # Skip if not a camera sensor
+                if sensor.get('modality') != 'camera':
                     continue
                 
-                # Extract translation and rotation
-                translation_list = sensor_data.get('translation', [])
-                rotation_list = sensor_data.get('rotation', [])
-                
-                if not translation_list or not rotation_list:
+                # Extract filename to use as frame identifier
+                filename = capture.get('filename', '')
+                if not filename:
                     continue
                 
-                # THUD format appears to store rotation as axis-angle or quaternion components
-                # and translation as 3D vector - need to handle the actual format
-                translation = np.array(translation_list, dtype=float)
-                rotation_data = np.array(rotation_list, dtype=float)
+                # Extract frame ID from filename (e.g., "rgb_2.png" -> "rgb_2")
+                frame_id = os.path.splitext(os.path.basename(filename))[0]
                 
-                # Create pose matrix
-                pose_matrix = np.identity(4)
+                # Get translation and rotation
+                translation = sensor.get('translation', [0, 0, 0])
+                rotation = sensor.get('rotation', [0, 0, 0, 1])
                 
-                # Handle rotation - assuming it's a rotation vector (axis-angle representation)
-                if len(rotation_data) == 3:
-                    pose_matrix[:3, :3] = Rotation.from_rotvec(rotation_data).as_matrix()
-                elif len(rotation_data) == 4:
-                    # Quaternion format [x, y, z, w]
-                    pose_matrix[:3, :3] = Rotation.from_quat(rotation_data).as_matrix()
+                # Handle case where translation/rotation might be nested lists
+                if isinstance(translation, list) and len(translation) > 0:
+                    # Flatten if nested
+                    if isinstance(translation[0], list):
+                        translation = [item for sublist in translation for item in sublist]
+                    # Ensure we have exactly 3 values
+                    if len(translation) >= 3:
+                        translation = translation[:3]
+                    else:
+                        print(f"Warning: Invalid translation format in {json_file}: {translation}")
+                        continue
+                
+                if isinstance(rotation, list) and len(rotation) > 0:
+                    # Flatten if nested
+                    if isinstance(rotation[0], list):
+                        rotation = [item for sublist in rotation for item in sublist]
+                    # Rotation can be quaternion (4 values) or axis-angle (3 values)
+                    if len(rotation) not in [3, 4]:
+                        print(f"Warning: Invalid rotation format in {json_file}: {rotation}")
+                        continue
+                
+                # Convert to numpy arrays
+                translation = np.array(translation, dtype=np.float64)
+                rotation = np.array(rotation, dtype=np.float64)
+                
+                # Create rotation matrix
+                if len(rotation) == 4:
+                    # Quaternion format: [x, y, z, w]
+                    rot_matrix = Rotation.from_quat(rotation).as_matrix()
+                elif len(rotation) == 3:
+                    # Axis-angle format
+                    rot_matrix = Rotation.from_rotvec(rotation).as_matrix()
                 else:
-                    print(f"Warning: Unexpected rotation format with {len(rotation_data)} elements")
+                    print(f"Warning: Unexpected rotation length {len(rotation)} in {json_file}")
                     continue
                 
-                # Set translation
-                if len(translation) == 3:
-                    pose_matrix[:3, 3] = translation
-                else:
-                    print(f"Warning: Unexpected translation format with {len(translation)} elements")
-                    continue
+                # Build 4x4 transformation matrix
+                pose = np.eye(4, dtype=np.float64)
+                pose[:3, :3] = rot_matrix
+                pose[:3, 3] = translation
                 
-                # Extract frame identifier from filename
-                filename = sensor_data.get('filename', '')
-                if filename:
-                    # Extract the frame identifier (e.g., 'rgb_152' from 'RGB.../rgb_152.png')
-                    frame_id = os.path.splitext(os.path.basename(filename))[0]
-                    pose_dict[frame_id] = pose_matrix
+                pose_dict[frame_id] = pose
                 
         except Exception as e:
             print(f"Warning: Failed to load poses from {json_file}: {e}")
