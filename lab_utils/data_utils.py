@@ -9,6 +9,7 @@ import os
 import numpy as np
 from typing import Dict, List, Tuple
 from scipy.spatial.transform import Rotation
+import json
 import open3d as o3d
 
 
@@ -74,6 +75,89 @@ def load_camera_poses(traj_file: str) -> Dict[str, np.ndarray]:
             pose_dict[timestamp] = pose_matrix
 
     print(f"Loaded {len(pose_dict)} camera poses")
+    return pose_dict
+
+
+def load_camera_poses_dynamic(capture_label_dir: str) -> Dict[str, np.ndarray]:
+    """
+    Load camera poses from THUD dataset's captures JSON files in a single capture directory.
+    
+    Args:
+        capture_label_dir: Path to the Label directory within a capture (e.g., 'Capture_2/Label')
+        
+    Returns:
+        Dictionary mapping frame identifiers (e.g., 'rgb_152') to 4x4 pose matrices
+    """
+    pose_dict = {}
+    
+    # Find all captures JSON files in the Label directory
+    json_files = sorted([f for f in os.listdir(capture_label_dir) if f.startswith('captures_') and f.endswith('.json')])
+    
+    for json_file in json_files:
+        json_path = os.path.join(capture_label_dir, json_file)
+        
+        try:
+            with open(json_path, 'r') as f:
+                data = json.load(f)
+            
+            # Extract captures array
+            captures = data.get('captures', [])
+            
+            for capture in captures:
+                # Get sensor data - look for camera sensor
+                sensor_data = None
+                for sensor in capture.get('sensor', []):
+                    if sensor.get('sensor_id', {}).get('@type') == 'type.unity.com/unity.solo.Camera':
+                        sensor_data = sensor
+                        break
+                
+                if sensor_data is None:
+                    continue
+                
+                # Extract translation and rotation
+                translation_list = sensor_data.get('translation', [])
+                rotation_list = sensor_data.get('rotation', [])
+                
+                if not translation_list or not rotation_list:
+                    continue
+                
+                # THUD format appears to store rotation as axis-angle or quaternion components
+                # and translation as 3D vector - need to handle the actual format
+                translation = np.array(translation_list, dtype=float)
+                rotation_data = np.array(rotation_list, dtype=float)
+                
+                # Create pose matrix
+                pose_matrix = np.identity(4)
+                
+                # Handle rotation - assuming it's a rotation vector (axis-angle representation)
+                if len(rotation_data) == 3:
+                    pose_matrix[:3, :3] = Rotation.from_rotvec(rotation_data).as_matrix()
+                elif len(rotation_data) == 4:
+                    # Quaternion format [x, y, z, w]
+                    pose_matrix[:3, :3] = Rotation.from_quat(rotation_data).as_matrix()
+                else:
+                    print(f"Warning: Unexpected rotation format with {len(rotation_data)} elements")
+                    continue
+                
+                # Set translation
+                if len(translation) == 3:
+                    pose_matrix[:3, 3] = translation
+                else:
+                    print(f"Warning: Unexpected translation format with {len(translation)} elements")
+                    continue
+                
+                # Extract frame identifier from filename
+                filename = sensor_data.get('filename', '')
+                if filename:
+                    # Extract the frame identifier (e.g., 'rgb_152' from 'RGB.../rgb_152.png')
+                    frame_id = os.path.splitext(os.path.basename(filename))[0]
+                    pose_dict[frame_id] = pose_matrix
+                
+        except Exception as e:
+            print(f"Warning: Failed to load poses from {json_file}: {e}")
+            continue
+    
+    print(f"Loaded {len(pose_dict)} camera poses from THUD dataset")
     return pose_dict
 
 
