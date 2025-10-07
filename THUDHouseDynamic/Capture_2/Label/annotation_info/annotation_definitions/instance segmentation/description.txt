@@ -1,0 +1,1 @@
+description: Produces an instance segmentation image for each frame. The image will render the pixels of each labeled object in a distinct color.

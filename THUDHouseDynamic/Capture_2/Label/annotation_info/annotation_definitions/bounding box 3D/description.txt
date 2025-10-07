@@ -1,0 +1,1 @@
+description: Produces 3D bounding box ground truth data for all visible objects that bear a label defined in this labeler's associated label configuration.

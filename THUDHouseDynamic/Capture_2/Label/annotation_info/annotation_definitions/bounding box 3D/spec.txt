@@ -1,0 +1,30 @@
+label_id: 1
+label_name: Chair
+ 
+label_id: 2
+label_name: Bench
+ 
+label_id: 3
+label_name: Table
+ 
+label_id: 4
+label_name: Sofa
+ 
+label_id: 5
+label_name: Tea table
+ 
+label_id: 6
+label_name: bookshelf
+ 
+label_id: 7
+label_name: Fridge
+ 
+label_id: 8
+label_name: Desk
+ 
+label_id: 9
+label_name: Bed
+ 
+label_id: 10
+label_name: People
+ 
