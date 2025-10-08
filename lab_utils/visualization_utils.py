@@ -140,3 +140,6 @@ def visualize_sam_proposals_grid(image: Image.Image,
         print(f"Confidence range: {min(confidences):.3f} - {max(confidences):.3f}")
         print(f"Mean confidence: {np.mean(confidences):.3f}")
     print(f"{'='*60}\n")
+
+
+
