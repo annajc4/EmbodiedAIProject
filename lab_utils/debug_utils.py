@@ -1,4 +1,5 @@
 import numpy as np
+from model_loaders import load_clip
 
 def project_points(K, points_3d, camera_pose=None):
     """

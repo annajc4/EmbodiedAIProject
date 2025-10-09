@@ -141,5 +141,177 @@ def visualize_sam_proposals_grid(image: Image.Image,
         print(f"Mean confidence: {np.mean(confidences):.3f}")
     print(f"{'='*60}\n")
 
+    # Debug: Visualize SAM segments to see what's being detected
+def visualize_sam_segments(frame_results, frame_idx=0, max_objects=16):
+    """
+    Visualize what SAM is actually detecting in a frame.
+    This helps diagnose why CLIP scores are low.
+    """
+    import math
+    from matplotlib import patches
+    
+    if not frame_results or frame_idx >= len(frame_results):
+        print(f"❌ Frame {frame_idx} not available")
+        return
+    
+    result = frame_results[frame_idx]
+    frame_data = result['frame_data']
+    
+    # Load the RGB image
+    rgb_image = Image.open(frame_data['rgb_path']).convert("RGB")
+    rgb_array = np.array(rgb_image)
+    
+    num_objects = min(len(result['objects']), max_objects)
+    if num_objects == 0:
+        print("❌ No objects detected in this frame")
+        return
+    
+    # Calculate grid layout
+    cols = 4
+    rows = math.ceil(num_objects / cols)
+    
+    fig, axes = plt.subplots(rows, cols, figsize=(16, rows*4))
+    if rows == 1:
+        axes = axes.reshape(1, -1)
+    
+    print(f"📸 Frame {frame_idx} ({result['frame_name']}): Showing {num_objects} detected segments")
+    
+    for idx in range(rows * cols):
+        ax = axes[idx // cols, idx % cols]
+        
+        if idx < num_objects:
+            obj = result['objects'][idx]
+            
+            # Reconstruct the cropped region
+            # Find bounding box from centroid and bbox_3d (we'll approximate from the mask)
+            # For visualization, we'll just show the RGB image
+            ax.imshow(rgb_array)
+            ax.set_title(f"Obj {idx}\nArea: {obj['area_px']} px\nConf: {obj['confidence']:.2f}", 
+                        fontsize=9)
+            
+            # We don't have the mask stored, so we can only show object info
+            # Let's show the 3D bbox projection
+            points_2d = project_points(frame_data['camera_intrinsics'], obj['bbox_3d'],camera_pose=frame_data['camera_pose'])
+            if points_2d:
+                xs, ys = zip(*points_2d)
+                x0, x1 = int(min(xs)), int(max(xs))
+                y0, y1 = int(min(ys)), int(max(ys))
+                rect = patches.Rectangle((x0, y0), x1-x0, y1-y0, 
+                                         linewidth=2, edgecolor='red', facecolor='none')
+                ax.add_patch(rect)
+        else:
+            ax.axis('off')
+    
+    plt.tight_layout()
+    plt.show()
+    
+    return rgb_image
+
+# Visualize what SAM detected
+
+# Debug: Show actual CLIP crops with similarity scores
+def visualize_clip_crops_with_scores(frame_results, query="pillow", frame_idx=15, max_objects=16):
+    """
+    Show the actual image crops that CLIP is analyzing, along with similarity scores.
+    This reveals why CLIP scores are low (bad crops, partial objects, etc.)
+    """
+    import math
+    
+    if not frame_results or frame_idx >= len(frame_results):
+        print(f"❌ Frame {frame_idx} not available")
+        return
+    
+    result = frame_results[frame_idx]
+    frame_data = result['frame_data']
+    
+    # Load RGB image
+    rgb_image = Image.open(frame_data['rgb_path']).convert("RGB")
+    rgb_array = np.array(rgb_image)
+    
+    # Load CLIP model
+    clip_model, clip_processor, device = load_clip_model()
+    
+    # Get text features for query
+    text_inputs = clip_processor(text=[query], return_tensors="pt").to(device)
+    with torch.no_grad():
+        text_features = clip_model.get_text_features(**text_inputs)
+        text_features = text_features / text_features.norm(dim=-1, keepdim=True)
+    text_features_np = text_features.cpu().numpy().squeeze()
+    
+    # Calculate similarities and prepare visualization
+    num_objects = min(len(result['objects']), max_objects)
+    if num_objects == 0:
+        print("❌ No objects detected in this frame")
+        return
+    
+    cols = 4
+    rows = math.ceil(num_objects / cols)
+    
+    fig, axes = plt.subplots(rows, cols, figsize=(16, rows*4))
+    if rows == 1:
+        axes = axes.reshape(1, -1)
+    
+    print(f"\n📊 CLIP Crop Analysis for '{query}' in Frame {frame_idx}")
+    print(f"{'='*60}")
+    
+    best_score = -1
+    best_idx = -1
+    
+    for idx in range(rows * cols):
+        ax = axes[idx // cols, idx % cols]
+        
+        if idx < num_objects:
+            obj = result['objects'][idx]
+            
+            # Get CLIP similarity
+            if obj['clip_features'] is not None:
+                sim = float(np.dot(obj['clip_features'], text_features_np))
+                
+                if sim > best_score:
+                    best_score = sim
+                    best_idx = idx
+                
+                # Reconstruct the crop (approximate from 3D bbox projection)
+                points_2d = project_points(frame_data['camera_intrinsics'], obj['bbox_3d'],camera_pose=frame_data['camera_pose'])
+                if points_2d:
+                    xs, ys = zip(*points_2d)
+                    x0, x1 = max(0, int(min(xs))), min(rgb_array.shape[1], int(max(xs)))
+                    y0, y1 = max(0, int(min(ys))), min(rgb_array.shape[0], int(max(ys)))
+                    
+                    # Show the crop
+                    crop = rgb_array[y0:y1, x0:x1]
+                    if crop.size > 0:
+                        ax.imshow(crop)
+                        color = 'green' if sim > 0.3 else 'orange' if sim > 0.2 else 'red'
+                        ax.set_title(f"Obj {idx}\nCLIP: {sim:.3f}\n{x1-x0}x{y1-y0}px", 
+                                    fontsize=10, color=color, weight='bold')
+                        ax.axis('off')
+                    else:
+                        ax.text(0.5, 0.5, f"Obj {idx}\nEmpty crop\nSim: {sim:.3f}", 
+                               ha='center', va='center', transform=ax.transAxes)
+                        ax.axis('off')
+                else:
+                    ax.text(0.5, 0.5, f"Obj {idx}\nNo projection\nSim: {sim:.3f}", 
+                           ha='center', va='center', transform=ax.transAxes)
+                    ax.axis('off')
+            else:
+                ax.text(0.5, 0.5, f"Obj {idx}\nNo CLIP features", 
+                       ha='center', va='center', transform=ax.transAxes)
+                ax.axis('off')
+        else:
+            ax.axis('off')
+    
+    plt.tight_layout()
+    plt.show()
+    
+    print(f"\n✅ Best match: Object {best_idx} with score {best_score:.3f}")
+    print(f"⚠️  All scores are low (< 0.3)? Possible issues:")
+    print(f"   • SAM is segmenting background instead of objects")
+    print(f"   • Object crops are too small or partial")
+    print(f"   • Query '{query}' doesn't match visual content")
+    print(f"   • Need to lower SAM confidence threshold or adjust grid")
+
+# Run the diagnostic
+
 
 
